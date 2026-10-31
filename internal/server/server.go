@@ -571,9 +571,12 @@ func openaiError(message, typ string) map[string]any {
 }
 
 // setRetryAfter surfaces the upstream Retry-After (already parsed in the lane)
-// to clients that back off on 429s.
+// to clients that back off on 429s. The upstream's free-tier wall carries a
+// long hint (it points at the pool's reset instant, ~14h in practice), so it
+// must reach the client unchanged — that is what tells a caller to wait
+// instead of retrying through another exit.
 func setRetryAfter(w http.ResponseWriter, uerr *lane.UpstreamError) {
-	if uerr != nil && uerr.Code == lane.CodeQuota && uerr.RetryAfter > 0 {
+	if uerr != nil && (uerr.Code == lane.CodeQuota || uerr.Code == lane.CodeGlobalQuota) && uerr.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(uerr.RetryAfter))
 	}
 }

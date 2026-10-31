@@ -279,11 +279,17 @@ func TestClassifyFailures(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{403, `{"error":{"type":"RegionError","message":"not available in your country"}}`, CodeRegion},
-		{429, `{"error":{"type":"FreeUsageLimitError","message":"usage limit"}}`, CodeQuota},
-		{503, "Service Unavailable", CodeServer},
-		{400, `{"error":{"message":"Model is unavailable."}}`, CodeServer},
-		{200, `{"error":{"type":"ModelError","message":"Model is unavailable."}}`, CodeServer},
+	{403, `{"error":{"type":"RegionError","message":"not available in your country"}}`, CodeRegion},
+	// The upstream's free-tier refusal is a global allowance wall, not a
+	// per-egress throttle: every exit IP draws from the same pool, so the
+	// lane must not answer it by rotating the proxy pool.
+	{429, `{"error":{"type":"FreeUsageLimitError","message":"usage limit"}}`, CodeGlobalQuota},
+	// A plain 429 without the free-tier marker stays a per-egress throttle:
+	// that one is answered by switching egress.
+	{429, `{"error":{"message":"rate limit exceeded"}}`, CodeQuota},
+	{503, "Service Unavailable", CodeServer},
+	{400, `{"error":{"message":"Model is unavailable."}}`, CodeServer},
+	{200, `{"error":{"type":"ModelError","message":"Model is unavailable."}}`, CodeServer},
 	}
 	for _, c := range cases {
 		got := ClassifyFailure(c.status, c.body, 0)

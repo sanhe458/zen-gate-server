@@ -21,7 +21,15 @@ type ModelInfo struct {
 	RegionSensitive    bool   `json:"regionSensitive"`
 }
 
-var alwaysFree = map[string]bool{"union-alpha": true, "space-bunny-free": true}
+var alwaysFree = map[string]bool{
+	"union-alpha":      true,
+	"space-bunny-free": true,
+	// big-pickle is priced at zero but its id carries no "free" marker, so
+	// the regex below cannot see it. The upstream lists it as a free-tier
+	// chat model ("a stealth model that's free on OpenCode for a limited
+	// time"), so it is listed explicitly.
+	"big-pickle": true,
+}
 
 var freeLaneRe = regexp.MustCompile(`(?:^|[-_])free(?:$|[-_.])`)
 
@@ -72,10 +80,16 @@ var displayNames = map[string]string{
 	"muse-spark-1.2-contributor-free": "Muse Spark 1.2",
 	"nemotron-3-ultra-free":           "Nemotron 3 Ultra",
 	"nemotron-3.5-lightning-free":     "Nemotron 3.5 Lightning",
+	"nemotron-3.5-super-vl-free":      "Nemotron 3.5 Super VL",
 	"ling-3.0-flash-fin-free":         "Ling 3.0 Flash Fin",
 	"space-bunny-free":                "Space Bunny",
 	"union-alpha":                     "Union Alpha",
 	"deepseek-v4-flash-free":          "DeepSeek V4 Flash",
+	"deepseek-v4.1-flash-free":        "DeepSeek V4.1 Flash",
+	"glm-5.3-flash-free":              "GLM 5.3 Flash",
+	"flint-40b-free":                  "Flint 40B",
+	"beam-free":                       "Beam",
+	"big-pickle":                      "Big Pickle",
 	"jev-1.13-free":                   "Jev 1.13",
 }
 
@@ -97,6 +111,12 @@ var blurbs = map[string]string{
 	"longcat-2.5-preview-free":        "美团 LongCat 2.5 预览：万亿级动态稀疏 MoE、百万上下文，国产算力全流程训练。推荐 ★★★★",
 	"fledge-alpha-free":               "新上架的神秘面孔，社区评价还少；先按 GPT-4.5 级试水。推荐 ★★★（尝鲜）",
 	"jev-1.13-free":                   "TypeSafe AI 的 System One 判定模型：只答 choice/score/noul 三类结构化决策，不做内容生成，给 Agent 当意图/情绪判定层。推荐 ★★（别拿来聊天）",
+	"nemotron-3.5-super-vl-free":      "NVIDIA Nemotron 3.5 的视觉语言版，多模态理解 + agent 工具调用，视觉任务首选。推荐 ★★★★",
+	"deepseek-v4.1-flash-free":        "DeepSeek V4.1 Flash 免费版：速度优先，首字快、输出 ~214 tok/s，1M 上下文，综合对位 GPT-5 级。推荐 ★★★★★（速度之王）",
+	"glm-5.3-flash-free":              "智谱 GLM 5.3 Flash 免费版，国产第一梯队速度档，agent 工具调用稳。推荐 ★★★★",
+	"flint-40b-free":                  "Flint 40B 免费版，40B 规模的开源权重模型，日常快问快答够用。推荐 ★★★",
+	"beam-free":                       "Beam 免费版（限时、限地区）：官方列为限时免费模型，供应商保留 30 天数据用于安全审查；中国大陆及港澳地区不可用。推荐 ★★★★（需海外出口）",
+	"big-pickle":                      "Big Pickle：OpenCode 官方的「stealth model」，限时免费、id 不带 free 字样但价格为零，社区常拿来当通用备选。推荐 ★★★",
 }
 
 // DisplayModelName turns a bare upstream id into something a picker can show.

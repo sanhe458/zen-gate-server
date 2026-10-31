@@ -60,6 +60,7 @@ main{padding:22px 0 60px}
 .st{font-size:12px;font-weight:600;padding:2px 10px;border-radius:12px}
 .st.av{color:#7ee787;background:rgba(63,185,80,.12)}
 .st.th{color:#e3b341;background:rgba(210,153,34,.12)}
+.st.gq{color:#ff9f45;background:rgba(255,159,69,.16);border:1px solid rgba(255,159,69,.35)}
 .st.rg{color:#ff7b72;background:rgba(248,81,73,.12)}
 .st.uk{color:#8b949e;background:rgba(139,148,158,.12)}
 .st.un{color:#ff7b72;background:rgba(248,81,73,.12)}
@@ -298,12 +299,20 @@ pre{background:#0a0e14;border:1px solid var(--line);border-radius:10px;padding:1
   <div class="card" style="margin-top:14px">
     <h3>为什么需要代理池</h3>
     <div class="mut" style="line-height:1.9">
-      免费车道按 <b>IP</b> 计算每日额度。本机直连用完后，换一个出口 IP 即可继续使用。<br>
-      启用后：<b>先走本机直连</b> → 当某次请求出现额度不足，或每 <span id="poolProbeInt">15</span> 分钟探测中出现整轮限额时，
-      自动从池中挑选<b>延迟最低且已验证可用</b>的代理接替，并重置限额状态重新探测。<br>
+      免费车道的额度由上游<b>按出口统计</b>：某个出口用满了，它自己那条通道就会返回「额度不足」，
+      换一个出口即可继续使用。启用后：<b>先走本机直连</b> → 当某次请求出现<b>该出口</b>额度不足，
+      或每 <span id="poolProbeInt">15</span> 分钟探测中出现整轮限额时，自动从池中挑选<b>延迟最低且已验证可用</b>的代理接替，并重置限额状态重新探测。<br>
       每轮换走一个出口 IP，该 IP 当天即加入<b>轮换黑名单</b>，后续轮换不会再选到它（同一 IP 的其他端口也一样，额度是按 IP 算的）。<br>
       免费额度每日 <b>UTC 0 点</b>刷新（北京时间早 8 点）：届时自动<b>清空黑名单并切回本机直连</b>，额度用尽后继续按原策略轮换。<br>
       池中代理全部来自公开免费列表，实测可用率约 1%～5%；连不通的、延迟过高的、IP 额度已耗尽的都不会被使用。
+    </div>
+    <div class="mut" style="line-height:1.9;margin-top:10px;padding:9px 11px;border-radius:8px;background:rgba(255,180,60,.10);border:1px solid rgba(255,180,60,.28)">
+      <b>⚠ 上游「共享免费额度耗尽」是另一回事，换代理池无效。</b>
+      上游还有一层<b>全局共享</b>的匿名免费额度池：所有出口、所有会话都从同一个池子里扣，
+      池子见底时任何出口都会返回 <code>FreeUsageLimitError</code>（HTTP 429），并附带
+      <code>Retry-After</code> 指向池子的重置时刻（实测约在 <b>UTC 0 点</b>）。
+      此时网关会<b>明确标注「上游全局额度耗尽」并停止轮换</b> —— 换 IP 无济于事，
+      只会白耗代理。遇到这种状态请等待重置，或改用付费模型 / OpenCode Go。
     </div>
   </div>
 
@@ -578,8 +587,11 @@ function applyState(){
   const m=S.models||[];
   const avail=m.filter(x=>x.state==="available").length;
   const throttled=m.filter(x=>x.state==="throttled").length;
+  const gq=m.filter(x=>x.state==="global-quota-exhausted").length;
   $("stAvail").textContent=avail;
-  $("stAvailSub").textContent="共 "+m.length+" 个模型"+(throttled?" · "+throttled+" 个限额中":"");
+  $("stAvailSub").textContent="共 "+m.length+" 个模型"
+    +(throttled?" · "+throttled+" 个限额中":"")
+    +(gq?" · "+gq+" 个上游全局额度耗尽":"");
   const today=stateDay();
   $("stReq").textContent=fmt(today.requests);
   $("stReqSub").textContent="失败 "+fmt(today.failed||0);
@@ -626,8 +638,8 @@ function renderRecent(){
 }
 
 /* ---------- models ---------- */
-const stateCls={available:"av",throttled:"th","region-blocked":"rg",unknown:"uk",unavailable:"un"};
-const stateTxt={available:"可用",throttled:"已限额","region-blocked":"地区受限",unknown:"未探测",unavailable:"不可用"};
+const stateCls={available:"av",throttled:"th","region-blocked":"rg",unknown:"uk",unavailable:"un","global-quota-exhausted":"gq"};
+const stateTxt={available:"可用",throttled:"已限额","region-blocked":"地区受限",unknown:"未探测",unavailable:"不可用","global-quota-exhausted":"上游全局额度耗尽"};
 function renderModels(){
   if(!S)return;
   const m=S.models||[];
@@ -1039,11 +1051,28 @@ async function poolRotate(){
   $("poolActionNote").textContent="正在切换出口…";
   try{
     const j=await api("pool/rotate",{method:"POST"});
-    if(j.ok){ $("poolActionNote").textContent="已切换到 "+(j.current||"?"); toast("出口已切换") }
+    if(j.ok){
+      // If the upstream's shared allowance is spent, a new exit changes
+      // nothing — say so, instead of leaving the operator with the
+      // impression that the switch should have fixed it.
+      if(globalQuotaActive()){
+        $("poolActionNote").textContent="已切换到 "+(j.current||"?")+" —— 但当前是「上游全局额度耗尽」，换出口无效，请等待重置或改用付费模型 / Go";
+        toast("已切换出口，但上游全局额度耗尽，换 IP 无效");
+      }else{
+        $("poolActionNote").textContent="已切换到 "+(j.current||"?");
+        toast("出口已切换");
+      }
+    }
     else $("poolActionNote").textContent="切换失败："+(j.error||"");
     await fetchPool();
     refreshState();
   }catch(e){$("poolActionNote").textContent="切换失败"}
+}
+
+/* 上游共享免费额度是否已耗尽：所有出口共用一个池子，换 IP 无解 */
+function globalQuotaActive(){
+  const m=(S&&S.models)||[];
+  return m.some(x=>x.state==="global-quota-exhausted");
 }
 
 async function poolDirect(){

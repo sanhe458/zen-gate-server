@@ -167,10 +167,20 @@ func (e *UpstreamError) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.
 const (
 	CodeRegion     = "REGION_BLOCKED"
 	CodeQuota      = "RATE_LIMIT"
-	CodeCredential = "INVALID_CREDENTIAL"
-	CodeTransport  = "TRANSPORT"
-	CodeTimeout    = "TIMEOUT"
-	CodeServer     = "SERVER"
-	CodeEmpty      = "EMPTY_RESPONSE"
-	CodeAborted    = "ABORTED"
+	// CodeGlobalQuota marks an upstream refusal that the free lane cannot
+	// work around by changing egress. The gateway accounts the free-tier
+	// allowance globally for the anonymous "public" credential: every exit
+	// IP draws from the same daily pool, and the pool's reset instant is
+	// shared (measured: Retry-After across unrelated egresses differed by
+	// <80s, all pointing at the same UTC midnight boundary). Rotating the
+	// proxy pool cannot clear this wall — it only burns proxy health — so
+	// the lane must report it distinctly instead of treating it as a
+	// per-exit throttle.
+	CodeGlobalQuota = "GLOBAL_QUOTA_EXHAUSTED"
+	CodeCredential  = "INVALID_CREDENTIAL"
+	CodeTransport   = "TRANSPORT"
+	CodeTimeout     = "TIMEOUT"
+	CodeServer      = "SERVER"
+	CodeEmpty       = "EMPTY_RESPONSE"
+	CodeAborted     = "ABORTED"
 )

@@ -21,6 +21,13 @@ var (
 	regionRe   = regexp.MustCompile(`(?i)RegionError|not available in your country|region.?block`)
 	quotaRe    = regexp.MustCompile(`(?i)FreeUsageLimitError|usage limit|rate limit`)
 	modelErrRe = regexp.MustCompile(`(?i)ModelError|model is unavailable|model is not supported|not supported|Endpoint is unavailable`)
+	// globalQuotaRe matches the gateway's account-cap refusal for the free
+	// tier. The upstream distinguishes it from a throttle: FreeUsageLimitError
+	// means the shared anonymous allowance is spent, and the allowance is
+	// global — it is not restored by changing egress IP. OpenCode's own error
+	// table (packages/ai/src/provider-error.ts) files freeusagelimiterror
+	// under quota codes, distinct from rate-limit throttles.
+	globalQuotaRe = regexp.MustCompile(`(?i)FreeUsageLimitError`)
 )
 
 // ClassifyFailure maps an upstream status/error payload onto a code.
@@ -32,6 +39,16 @@ func ClassifyFailure(status int, payload string, retryAfterSec int) *UpstreamErr
 	switch {
 	case regionRe.MatchString(payload):
 		e.Code = CodeRegion
+	case globalQuotaRe.MatchString(payload):
+		// The shared free-tier allowance is spent. Checked before the generic
+		// 429 branch so the lane can tell "this exit is throttled" (rotating
+		// helps) apart from "the upstream allowance is gone" (rotating is
+		// pointless). The gateway's Retry-After points at the pool's reset
+		// instant, so it is kept as the wait time.
+		e.Code = CodeGlobalQuota
+		if e.RetryAfter == 0 {
+			e.RetryAfter = 60
+		}
 	case status == 429 || quotaRe.MatchString(payload):
 		e.Code = CodeQuota
 		if e.RetryAfter == 0 {
@@ -189,7 +206,13 @@ func PostStreamed(ctx context.Context, path string, body map[string]any, session
 
 	retryAfter := 0
 	if ra := resp.Header.Get("retry-after"); ra != "" {
-		if n, perr := strconv.Atoi(ra); perr == nil && n > 0 && n < 3600 {
+		// The upstream's free-tier refusal carries a Retry-After that points
+		// at the pool's reset instant — observed values run to ~14-15 hours
+		// (the daily UTC-midnight boundary). The old 3600s ceiling silently
+		// discarded those, so the lane reported a one-minute wait for a wall
+		// that stays up all day. The hint is now kept as long as it is a
+		// plausible number of seconds; a day is the ceiling.
+		if n, perr := strconv.Atoi(ra); perr == nil && n > 0 && n <= 86400 {
 			retryAfter = n
 		}
 	}

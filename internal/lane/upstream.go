@@ -14,8 +14,11 @@ import (
 // UpstreamBase is the gateway root; override for tests.
 var UpstreamBase = "https://opencode.ai"
 
-// ClientUA satisfies the gateway's User-Agent floor (>= 1.17).
-const ClientUA = "opencode/1.18.31"
+// ClientUA satisfies the gateway's User-Agent floor. The free tier only
+// answers clients that identify as the OpenCode CLI; the current upstream
+// release formats its agent as "opencode/latest/<version>/cli" (captured from
+// a real OpenCode 2.2.5 session), and that is the shape the gateway checks.
+const ClientUA = "opencode/latest/2.2.5/cli"
 
 // FingerprintTools is the lowercase tool quartet the free tier requires.
 var FingerprintTools = []string{"bash", "glob", "grep", "read"}
@@ -204,23 +207,34 @@ func isSystemOneModel(base string) bool { return systemOneRe.MatchString(base) }
 // IsSystemOneModel reports whether the id is a decision model.
 func IsSystemOneModel(modelID string) bool { return isSystemOneModel(BaseModelId(modelID)) }
 
-// EndpointFor returns the upstream path for one model.
+// EndpointFor returns the upstream path for one model. The inference gateway
+// moved under /inference/<api>/v1 (verified against a live OpenCode 2.2.5
+// session): chat/responses live under /inference/openai/v1, anthropic-shaped
+// traffic under /inference/anthropic/v1. The catalog endpoint is unchanged —
+// it is still served from /zen/v1/models.
 func EndpointFor(modelID string) string {
 	switch WireFor(modelID) {
 	case "responses":
-		return "/zen/v1/responses"
+		return "/inference/openai/v1/responses"
 	case "messages":
-		return "/zen/v1/messages"
+		return "/inference/anthropic/v1/messages"
 	case "systemone":
 		return "/zen/v1/systemone"
 	default:
-		return "/zen/v1/chat/completions"
+		return "/inference/openai/v1/chat/completions"
 	}
 }
 
 // GatewayHeaders builds the header set the gateway fingerprints a genuine
-// desktop client by. "Bearer public" is the pooled free credential — there is
+// OpenCode client by. "Bearer public" is the pooled free credential — there is
 // no per-user secret on this lane.
+//
+// The header set mirrors a real OpenCode 2.2.5 CLI session: the CLI identifies
+// itself as "opencode/latest/<version>/cli" with x-opencode-client: cli, and
+// carries the session id under three names (x-opencode-session,
+// x-opencode-session-id and the x-session-affinity / x-session-id pair the
+// gateway uses to pin a conversation to one backend session). The CLI does not
+// send x-opencode-request, so the per-request id stays out of the wire.
 func GatewayHeaders(session, requestID string, stream bool, accept string) map[string]string {
 	if accept == "" {
 		if stream {
@@ -233,10 +247,11 @@ func GatewayHeaders(session, requestID string, stream bool, accept string) map[s
 		"content-type":          "application/json",
 		"authorization":         "Bearer public",
 		"user-agent":            ClientUA,
-		"x-opencode-client":     "desktop",
+		"x-opencode-client":     "cli",
 		"x-opencode-session":    session,
 		"x-opencode-session-id": session,
-		"x-opencode-request":    requestID,
+		"x-session-affinity":    session,
+		"x-session-id":          session,
 		"x-opencode-project":    "global",
 		"accept":                accept,
 	}

@@ -275,3 +275,29 @@ func TestAdminImportAppliesProxyPool(t *testing.T) {
 			maxTest, conc, timeoutSec, verify)
 	}
 }
+
+// TestGlobalQuotaErrorMapping pins the client-facing mapping of the upstream's
+// shared free-tier wall: it is a 429 (so clients back off) but it carries its
+// own error type and the upstream's long Retry-After, so a caller learns to
+// wait for the reset instead of retrying through another exit.
+func TestGlobalQuotaErrorMapping(t *testing.T) {
+	e := &lane.UpstreamError{Code: lane.CodeGlobalQuota, Message: "Free usage limit reached.", RetryAfter: 50443}
+
+	if got := errorStatus(e); got != 429 {
+		t.Errorf("errorStatus = %d, want 429", got)
+	}
+	if got := errorType(e); got != "free_usage_limit_error" {
+		t.Errorf("errorType = %q, want free_usage_limit_error", got)
+	}
+	// A per-egress throttle keeps the plain rate-limit type.
+	qt := &lane.UpstreamError{Code: lane.CodeQuota, Message: "rate limit"}
+	if got := errorType(qt); got != "rate_limit_error" {
+		t.Errorf("errorType(throttle) = %q, want rate_limit_error", got)
+	}
+
+	rec := httptest.NewRecorder()
+	setRetryAfter(rec, e)
+	if got := rec.Header().Get("Retry-After"); got != "50443" {
+		t.Errorf("Retry-After = %q, want 50443 — the reset hint must reach the client", got)
+	}
+}

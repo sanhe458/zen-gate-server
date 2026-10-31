@@ -16,11 +16,13 @@ import (
 
 // TestQuotaHookFiresOn429 proves the proxy pool gets told when live traffic is
 // refused for quota — that hook is what drives automatic egress rotation.
+// The refusal here is a plain throttle (no free-tier marker): the upstream
+// counts it against this egress, so switching IP is the right answer.
 func TestQuotaHookFiresOn429(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"error":{"message":"FreeUsageLimitError: usage limit reached for this ip"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded for this ip"}}`))
 	}))
 	defer srv.Close()
 	old := UpstreamBase
@@ -105,7 +107,7 @@ func TestQuotaRotateRetriesInPlace(t *testing.T) {
 		if calls.Add(1) == 1 {
 			w.Header().Set("content-type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"error":{"message":"FreeUsageLimitError: usage limit reached for this ip"}}`))
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded for this ip"}}`))
 			return
 		}
 		w.Header().Set("content-type", "text/event-stream")
@@ -153,7 +155,7 @@ func TestQuotaRotateFalseSurfacesError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"error":{"message":"FreeUsageLimitError: usage limit reached for this ip"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded for this ip"}}`))
 	}))
 	defer srv.Close()
 	old := UpstreamBase
@@ -176,6 +178,65 @@ func TestQuotaRotateFalseSurfacesError(t *testing.T) {
 	}
 	if rotates.Load() != 3 { // every refused attempt asks the pool once: 1 + failoverMax
 		t.Errorf("rotate hook fired %d times, want 3 (1 + failoverMax)", rotates.Load())
+	}
+}
+
+// TestGlobalQuotaDoesNotRotate pins the behaviour that the upstream's
+// free-tier refusal must NOT send the proxy pool spinning: the shared
+// anonymous allowance is global, so a new exit IP restores nothing. The
+// refusal is reported to the caller as-is, with the upstream's reset hint.
+func TestGlobalQuotaDoesNotRotate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}`))
+	}))
+	defer srv.Close()
+	old := UpstreamBase
+	UpstreamBase = srv.URL
+	defer func() { UpstreamBase = old }()
+
+	l := NewLane()
+	l.SetFailover(false, 1)
+
+	var rotates atomic.Int32
+	var globalFired atomic.Int32
+	var seenRetry atomic.Int64
+	l.OnQuotaRotate = func(string) bool { rotates.Add(1); return true }
+	l.OnQuotaExhausted = func(string, int) { t.Error("OnQuotaExhausted must not fire for a global allowance wall") }
+	l.OnGlobalQuotaExhausted = func(_ string, retryAfter int) {
+		globalFired.Add(1)
+		seenRetry.Store(int64(retryAfter))
+	}
+
+	_, uerr := l.Complete(context.Background(), Request{
+		Model:    "mimo-v2.6-flash-free",
+		Messages: []Message{{Role: RoleUser, Parts: []Part{TextPart{Text: "hi"}}}},
+	}, func(Chunk) {})
+
+	if uerr == nil {
+		t.Fatal("expected the upstream refusal to reach the caller")
+	}
+	if uerr.Code != CodeGlobalQuota {
+		t.Fatalf("expected %s, got %s (%s)", CodeGlobalQuota, uerr.Code, uerr.Message)
+	}
+	if uerr.RetryAfter != 3600 {
+		t.Errorf("retryAfter = %d, want the upstream hint 3600", uerr.RetryAfter)
+	}
+	if rotates.Load() != 0 {
+		t.Errorf("rotate hook fired %d times, want 0 — a global wall is not fixed by a new IP", rotates.Load())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for globalFired.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if globalFired.Load() == 0 {
+		t.Fatal("OnGlobalQuotaExhausted did not fire")
+	}
+	if seenRetry.Load() != 3600 {
+		t.Errorf("hook retryAfter = %d, want 3600", seenRetry.Load())
 	}
 }
 

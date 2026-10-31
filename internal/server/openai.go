@@ -534,7 +534,7 @@ func usagePayload(u lane.Usage) map[string]any {
 
 func errorStatus(e *lane.UpstreamError) int {
 	switch e.Code {
-	case lane.CodeQuota:
+	case lane.CodeQuota, lane.CodeGlobalQuota:
 		return 429
 	case lane.CodeRegion:
 		return 403
@@ -553,6 +553,11 @@ func errorType(e *lane.UpstreamError) string {
 	switch e.Code {
 	case lane.CodeQuota:
 		return "rate_limit_error"
+	case lane.CodeGlobalQuota:
+		// The upstream's shared free allowance is spent. It is a quota
+		// condition, but the caller must be told it is upstream-wide and
+		// time-bound, not a per-egress throttle it could retry elsewhere.
+		return "free_usage_limit_error"
 	case lane.CodeRegion, lane.CodeCredential:
 		return "authentication_error"
 	default:

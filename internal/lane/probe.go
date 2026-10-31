@@ -17,6 +17,12 @@ const (
 	StateRegionBlock = "region-blocked"
 	StateUnavailable = "unavailable"
 	StateThrottled   = "throttled"
+	// StateGlobalQuota marks a model whose probe was refused because the
+	// upstream's shared free allowance is spent. It is kept apart from
+	// StateThrottled so the dashboard does not present an upstream-wide
+	// allowance wall as a per-model or per-egress throttle, and so the
+	// proxy pool is not asked to rotate its way out of it.
+	StateGlobalQuota = "global-quota-exhausted"
 	StateUnknown     = "unknown"
 )
 
@@ -78,6 +84,8 @@ func (l *Lane) ProbeModel(ctx context.Context, m ModelInfo) ProbeResult {
 		switch ue.Code {
 		case CodeRegion:
 			res.State = StateRegionBlock
+		case CodeGlobalQuota:
+			res.State = StateGlobalQuota
 		case CodeQuota:
 			res.State = StateThrottled
 		case CodeServer:
@@ -162,6 +170,8 @@ func (l *Lane) probeSystemOne(ctx context.Context, m ModelInfo, res ProbeResult)
 		switch ue.Code {
 		case CodeRegion:
 			res.State = StateRegionBlock
+		case CodeGlobalQuota:
+			res.State = StateGlobalQuota
 		case CodeQuota:
 			res.State = StateThrottled
 		case CodeServer:

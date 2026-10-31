@@ -166,6 +166,18 @@ func main() {
 		rotate("请求额度不足", true)
 	}
 
+	// 上游共享的免费额度耗尽：这条不是「本出口被限流」，而是所有出口共用的
+	// 匿名额度池见底了。实测不同出口 IP 的 Retry-After 指向同一重置时刻
+	// （UTC 0 点），换出口无法恢复服务 —— 所以这里刻意不调用 rotate()，
+	// 避免代理池对着一个不会移动的墙空转、耗尽代理健康度。
+	ln.OnGlobalQuotaExhausted = func(model string, retryAfter int) {
+		when := "未知"
+		if retryAfter > 0 {
+			when = time.Now().Add(time.Duration(retryAfter) * time.Second).Format("2006-01-02 15:04:05 MST")
+		}
+		logger.Warnf("上游共享免费额度已耗尽（模型 %s，预计 %s 恢复）——该额度按出口全局计算，切换代理池无效，请等待重置或改用付费/Go 模型", model, when)
+	}
+
 	// 同步轮换：额度拒绝即将返回给调用方时，先换一次出口并原地重试同一轮——
 	// 调用方拿到的是正常响应而不是 429。池子真没地方去了才返回 false 放行错误。
 	var quotaRotating atomic.Bool

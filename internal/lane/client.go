@@ -98,6 +98,12 @@ type Lane struct {
 	// lane accounts quota per IP, so a fresh IP restores service.
 	// model is the id that was refused, retryAfter the upstream hint (sec).
 	OnQuotaExhausted func(model string, retryAfter int)
+	// OnGlobalQuotaExhausted fires when the upstream refused with
+	// FreeUsageLimitError — the shared free-tier allowance is spent. It is
+	// deliberately separate from OnQuotaExhausted: the allowance is global,
+	// so the pool must NOT rotate. Operators get a distinct signal instead
+	// of a proxy pool that churns forever against an unchanging wall.
+	OnGlobalQuotaExhausted func(model string, retryAfter int)
 	// OnQuotaRotate is called synchronously when a quota refusal is about to
 	// surface to the caller. Returning true means the egress just changed (or
 	// changed moments ago), so the same turn is retried in place instead of
@@ -364,12 +370,15 @@ func (l *Lane) ProbeRound(ctx context.Context, manual bool) {
 			}
 		}
 		l.availability[m.ID] = r
-		if r.State != StateThrottled {
+		if r.State != StateThrottled && r.State != StateGlobalQuota {
 			allThrottled = false
 		}
 		l.mu.Unlock()
 		// Probe verdicts feed the throttle ledger too: a throttled verdict
-		// opens/extends an episode, a usable one closes it.
+		// opens/extends an episode, a usable one closes it. A global
+		// allowance wall is deliberately kept out of the ledger: it is not
+		// a per-egress episode, so recording it would make the pool think
+		// it had a per-IP cooldown to wait out.
 		switch r.State {
 		case StateThrottled:
 			l.throttle.MarkThrottled(m.ID, 0)
@@ -562,6 +571,17 @@ func (l *Lane) Complete(ctx context.Context, req Request, emit func(Chunk)) (Out
 				continue
 			}
 		}
+		// The upstream's shared free allowance is spent. Every exit draws from
+		// the same pool, so switching egress (or failing over to another free
+		// model — they share the pool too) cannot restore service. Report it
+		// straight to the caller with the upstream's reset hint instead of
+		// spinning the proxy pool against a wall that never moves.
+		if uerr.Code == CodeGlobalQuota {
+			if hook := l.OnGlobalQuotaExhausted; hook != nil {
+				go hook(model, uerr.RetryAfter)
+			}
+			return out, uerr
+		}
 		// connection-level failure: the egress may have died mid-flight
 		if uerr.Egress {
 			if hook := l.OnEgressFailure; hook != nil {
@@ -593,7 +613,6 @@ func switchableFailure(uerr *UpstreamError) bool {
 	}
 	return false
 }
-
 // Candidates lists up to n failover targets — the hint a 429 error body
 // carries when the gateway itself ran out of models to try.
 func (l *Lane) Candidates(exclude string, n int) []string {
