@@ -602,4 +602,4 @@ ZG_LIVE_TEST=1 go test ./internal/lane/ -run TestLiveProxyPoolFetch -v   # 真�
 
 ## 许可
 
-[MITNC-1.0](./LICENSE)（MIT + No Claude）。除 Anthropic 及其关联方外，条款与 MIT 相同；上游免费车道的使用条款由提供方决定，请自行确认合规使用。
+MIT。上游免费车道的使用条款由提供方决定，请自行确认合规使用。
